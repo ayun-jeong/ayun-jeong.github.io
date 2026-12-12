@@ -1,0 +1,50 @@
+name: Publish
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: public-pages
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: github-pages
+    permissions:
+      contents: read
+      actions: write
+      pages: write
+      id-token: write
+    steps:
+      - name: Prepare release
+        env:
+          DEPLOY_KEY: ${{ secrets.RELEASE_READ_KEY }}
+          RELEASE_ORIGIN: ${{ secrets.RELEASE_ORIGIN }}
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git clone --quiet --depth 1 --single-branch "$RELEASE_ORIGIN" "$RUNNER_TEMP/release"
+          git -C "$RUNNER_TEMP/release" archive --format=tar HEAD:site > "$RUNNER_TEMP/artifact.tar"
+      - name: Upload release
+        id: package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+      - name: Deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+      - name: Remove build archive
+        if: always() && steps.package.outputs.artifact-id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_ID: ${{ steps.package.outputs.artifact-id }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$PACKAGE_ID"
